@@ -69,6 +69,7 @@ function onOpen() {
     .addItem('2. Create my admin login', 'menuCreateAdmin')
     .addSeparator()
     .addItem('Reset my admin password', 'menuResetAdmin')
+    .addItem('Change my admin user ID', 'menuChangeAdminId')
     .addToUi();
 }
 
@@ -116,6 +117,54 @@ function menuResetAdmin() {
   const secret = newPasswordRecord_();
   withLock_(function () { replacePassword_(id, secret.record); });
   showLoginInSheet_(ui, 'Your new admin password', id, secret.password);
+}
+
+function menuChangeAdminId() {
+  const ui = SpreadsheetApp.getUi();
+  const old = props_().getProperty('ADMIN_ID');
+  if (!old) {
+    ui.alert('There is no admin login yet. Choose Team Tracker > 2. Create my admin login.');
+    return;
+  }
+  const answer = ui.prompt('Change my admin user ID', 'Your user ID is ' + old + ' now. Type the new one:', ui.ButtonSet.OK_CANCEL);
+  if (answer.getSelectedButton() !== ui.Button.OK) return;
+  const id = answer.getResponseText().trim().toLowerCase();
+  try {
+    withLock_(function () { changeAdminId_(old, id); });
+  } catch (e) {
+    ui.alert(e && e.friendly ? e.message : 'That did not work: ' + e);
+    return;
+  }
+  ui.alert('Your user ID is now ' + id + '. Your password stays the same. Please log in again.');
+}
+
+/** Moves the admin login to a new user ID, and changes the ID everywhere it is used. */
+function changeAdminId_(old, id) {
+  if (!/^[a-z0-9.]{3,40}$/.test(id)) fail_('Use 3 to 40 letters, numbers or dots for the user ID.');
+  if (props_().getProperty('ADMIN_ID') !== old) fail_('The admin user ID was just changed. Please try again.');
+  if (id === old) return;
+  if (readLogin_(id) || readRows_(PEOPLE_TAB, PEOPLE_COLUMNS).some(function (p) { return p.id === id; })) fail_('Someone already has that user ID.');
+  [[TASK_TAB, TASK_COLUMNS], [HISTORY_TAB, HISTORY_COLUMNS], [COMMENT_TAB, COMMENT_COLUMNS]].forEach(function (t) { readRows_(t[0], t[1]); });   // checks every tab before changing any
+  writeLogin_(id, readLogin_(old));
+  const all = props_().getProperties();
+  Object.keys(all).forEach(function (key) {
+    if (key.indexOf('login:') !== 0) return;
+    const login = JSON.parse(all[key]);
+    if (login.leader === old) { login.leader = id; writeLogin_(key.slice(6), login); }
+  });
+  if (all['theme:' + old]) props_().setProperty('theme:' + id, all['theme:' + old]);
+  props_().setProperty('ADMIN_ID', id);
+  [[PEOPLE_TAB, PEOPLE_COLUMNS, ['id', 'leader']], [TASK_TAB, TASK_COLUMNS, ['person', 'addedBy']], [HISTORY_TAB, HISTORY_COLUMNS, ['by']], [COMMENT_TAB, COMMENT_COLUMNS, ['from', 'to']]].forEach(function (t) {
+    const sheet = sheet_(t[0]), rows = sheet.getLastRow() - 1;
+    if (rows < 1) return;
+    t[2].forEach(function (key) {
+      const at = t[1].findIndex(function (c) { return c[0] === key; }) + 1;
+      const range = sheet.getRange(2, at, rows, 1);
+      range.setNumberFormat('@').setValues(range.getValues().map(function (r) { const v = fromCell_(r[0]); return [toCell_(v === old ? id : v)]; }));
+    });
+  });
+  props_().deleteProperty('theme:' + old);
+  props_().deleteProperty('login:' + old);        // ends the old ID and every login that used it
 }
 
 function showLoginInSheet_(ui, title, id, password) {
